@@ -1,0 +1,39 @@
+{
+  "name": "testwarden",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Turns requirements into Playwright tests and repairs them when the UI changes, but never by hiding a real bug.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "demo-app"
+  ],
+  "scripts": {
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:demo": "playwright test -c demo-app/playwright.config.ts",
+    "demo:v1": "npm run start:v1 -w demo-app",
+    "demo:v2": "npm run start:v2 -w demo-app",
+    "demo:bug": "npm run start:bug -w demo-app",
+    "check": "npm run lint && npm run typecheck && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.0",
+    "@playwright/test": "^1.66.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.0.0",
+    "eslint": "^10.17.0",
+    "globals": "^16.0.0",
+    "prettier": "^3.10.2",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
+  }
+}

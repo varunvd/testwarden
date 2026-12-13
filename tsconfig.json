@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": ["demo-app/src", "demo-app/tests", "demo-app/playwright.config.ts", "vitest.config.ts"]
+}

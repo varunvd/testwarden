@@ -1,0 +1,34 @@
+# The demo store in its three variants. Later milestones add the testwarden CLI service.
+#   v1   http://localhost:3001   original UI
+#   v2   http://localhost:3002   renamed controls, moved forms, new layout
+#   bug  http://localhost:3003   v2 with PLANTED_BUG=1 (cart subtotal ignores quantity)
+
+x-demo: &demo
+  build:
+    context: .
+    dockerfile: demo-app/Dockerfile
+  image: testwarden-demo-app
+  restart: unless-stopped
+
+services:
+  demo-v1:
+    <<: *demo
+    environment:
+      APP_VERSION: '1'
+    ports:
+      - '3001:3000'
+
+  demo-v2:
+    <<: *demo
+    environment:
+      APP_VERSION: '2'
+    ports:
+      - '3002:3000'
+
+  demo-bug:
+    <<: *demo
+    environment:
+      APP_VERSION: '2'
+      PLANTED_BUG: '1'
+    ports:
+      - '3003:3000'
