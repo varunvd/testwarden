@@ -12,7 +12,8 @@ import type { Plan, Step } from '../plan/schema.js';
 import { generate } from './generate.js';
 
 // The scripted provider stands in for the model, so this exercises everything around it:
-// exploration, the live walk with a revision, validation with a retry, logging and output.
+// exploration, the live walk with a revision, validation with a retry, the run, logging,
+// output and reports.
 
 let server: Server;
 let url: string;
@@ -127,6 +128,13 @@ describe('generate', () => {
 
     expect(summary.reason).toBeUndefined();
     expect(summary.status).toBe('generated');
+    expect(summary.run?.status).toBe('passed');
+    expect(summary.run?.criteria.map((c) => c.status)).toEqual(['passed', 'passed']);
+    expect(summary.verdict).toEqual({
+      outcome: 'passed',
+      headline: `Generated a test that passes on ${new URL(url).origin}: 2 of 2 acceptance criteria met.`,
+    });
+    expect(Object.keys(summary.stageMs)).toEqual(['explore', 'plan', 'walk', 'generate', 'run']);
     expect(provider.remaining).toBe(0);
     expect(summary.stepRevisions).toBe(1);
     expect(summary.attempts.map((a) => a.passed)).toEqual([false, true]);
@@ -158,6 +166,37 @@ describe('generate', () => {
       '2.findings.json',
       '2.spec.ts',
     ]);
+
+    const report = await readFile(summary.report.markdown, 'utf8');
+    expect(report).toContain('✅ **Passed:** Generated a test that passes');
+    expect(report).toContain('| Purpose | Calls | Input tokens |');
+    expect(report).toContain('  - Attempt 1 was rejected:');
+    expect(await readFile(summary.report.html, 'utf8')).toContain('<header class="verdict passed">');
+  }, 60_000);
+
+  it('writes the test without running it when asked', async () => {
+    const provider = new ScriptedProvider([
+      JSON.stringify({
+        ...plan,
+        steps: [...plan.steps.slice(0, 3), click('button', 'Add to cart', ['AC-1', 'AC-2'])],
+      }),
+      JSON.stringify({ code: testCode(), notes: [] }),
+    ]);
+    const summary = await generate(
+      {
+        requirement: 'Adding two Monstera Deliciosa to the cart gives a subtotal of $68.00.',
+        url,
+        outDir: path.join(work, 'unrun'),
+        run: false,
+      },
+      { settings: settings(), provider },
+    );
+    expect(summary.status).toBe('generated');
+    expect(summary.run).toBeUndefined();
+    expect(summary.verdict).toEqual({
+      outcome: 'unverified',
+      headline: 'Generated a test that passes all 14 checks. It has not been run.',
+    });
   }, 60_000);
 
   it('stops before writing a test when the steps cannot be made to work', async () => {
@@ -177,6 +216,12 @@ describe('generate', () => {
     expect(summary.failedStage).toBe('walk');
     expect(summary.reason).toContain('Step S4 still failed after 1 revision:');
     expect(summary.testFile).toBeUndefined();
+    expect(summary.verdict.outcome).toBe('error');
+    expect(summary.verdict.headline).toMatch(/^No test was generated\. Step S4 still failed/);
+    const report = await readFile(summary.report.markdown, 'utf8');
+    expect(report).toContain(
+      '| AC-1 | The order summary shows a subtotal of $68.00. | `Subtotal $68.00` | ➖ Not run |',
+    );
   }, 60_000);
 
   it('fails fast, without calling the model, when the app is not reachable', async () => {
@@ -188,5 +233,7 @@ describe('generate', () => {
     expect(summary.failedStage).toBe('explore');
     expect(summary.reason).toContain('Could not open http://127.0.0.1:9/');
     expect(summary.calls.calls).toBe(0);
+    expect(summary.verdict.outcome).toBe('error');
+    expect(await readFile(summary.report.html, 'utf8')).toContain('No test was generated.');
   }, 30_000);
 });

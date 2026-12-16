@@ -36,6 +36,11 @@ export function lineOf(source: TestSource, node: ts.Node): number {
   return source.file.getLineAndCharacterOfPosition(node.getStart(source.file)).line + 1;
 }
 
+/** The line a node ends on, 1-based. With lineOf, the span of lines a statement covers. */
+export function endLineOf(source: TestSource, node: ts.Node): number {
+  return source.file.getLineAndCharacterOfPosition(node.getEnd()).line + 1;
+}
+
 /** The name of the function or method a call invokes: `click` for `page.getByRole(...).click()`. */
 export function calleeName(call: ts.CallExpression): string | undefined {
   const callee = call.expression;

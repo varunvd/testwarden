@@ -4,7 +4,14 @@ import { lint } from './lint.js';
 import { parseTest } from './source.js';
 import { typeCheck } from './typecheck.js';
 
-export { CHECKS, type CheckContext, type CheckId, type Finding } from './checks.js';
+export {
+  alignSteps,
+  CHECKS,
+  type AlignedStep,
+  type CheckContext,
+  type CheckId,
+  type Finding,
+} from './checks.js';
 
 export interface CheckResult {
   id: CheckId;

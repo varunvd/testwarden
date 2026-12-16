@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import { stepCode } from '../explore/target.js';
 import type { Criterion, Step } from '../plan/schema.js';
-import { STEP_METHODS, WEB_FIRST_MATCHERS, type Inspection } from './inspect.js';
+import { STEP_METHODS, WEB_FIRST_MATCHERS, type ActionInfo, type Inspection } from './inspect.js';
 import { calleeName, canonicalSnippet, lineOf, rootIdentifier, walk, type TestSource } from './source.js';
 
 /** Every check the validator runs, with the sentence the report shows for it. */
@@ -95,28 +95,43 @@ const structure: StaticCheck = (source, found) => {
   return findings;
 };
 
-const stepsIntact: StaticCheck = (source, found, context) => {
-  const findings: Finding[] = [];
-  const performed = found.actions.filter((a) => STEP_METHODS.has(a.method));
-  const used = new Set<number>();
+export interface AlignedStep {
+  step: Step;
+  /** The step's verified code, as the walk ran it. */
+  code: string;
+  /** The action in the test that performs it, if there is one. */
+  action: ActionInfo | undefined;
+}
+
+/**
+ * Pairs each planned step with the action that performs it: the first action after the previous
+ * step's whose code is the step's verified code. A step with no such action is missing.
+ */
+export function alignSteps(actions: readonly ActionInfo[], steps: readonly Step[]): AlignedStep[] {
+  const performed = actions.filter((a) => STEP_METHODS.has(a.method));
   let cursor = 0;
-  for (const step of context.steps) {
+  return steps.map((step) => {
     const code = stepCode(step);
     const expected = canonicalSnippet(code);
     const index = performed.findIndex((action, i) => i >= cursor && action.call === expected);
-    if (index === -1) {
-      findings.push({
-        check: 'steps-intact',
-        severity: 'error',
-        message: `Step ${step.id} (${step.intent}) is missing, changed or out of order. Perform it with its verified code: ${code}`,
-      });
-    } else {
-      used.add(index);
-      cursor = index + 1;
-    }
-  }
-  performed.forEach((action, i) => {
-    if (!used.has(i)) {
+    if (index === -1) return { step, code, action: undefined };
+    cursor = index + 1;
+    return { step, code, action: performed[index] };
+  });
+}
+
+const stepsIntact: StaticCheck = (_source, found, context) => {
+  const aligned = alignSteps(found.actions, context.steps);
+  const findings: Finding[] = aligned
+    .filter((a) => !a.action)
+    .map(({ step, code }) => ({
+      check: 'steps-intact',
+      severity: 'error',
+      message: `Step ${step.id} (${step.intent}) is missing, changed or out of order. Perform it with its verified code: ${code}`,
+    }));
+  const planned = new Set(aligned.map((a) => a.action));
+  for (const action of found.actions) {
+    if (STEP_METHODS.has(action.method) && !planned.has(action)) {
       findings.push({
         check: 'steps-intact',
         severity: 'warning',
@@ -125,7 +140,7 @@ const stepsIntact: StaticCheck = (source, found, context) => {
           'This action is not one of the verified steps, so it was never tried on the live application.',
       });
     }
-  });
+  }
   return findings;
 };
 

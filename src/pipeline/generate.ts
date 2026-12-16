@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { Settings } from '../config.js';
 import { ExplorerBrowser } from '../explore/browser.js';
 import { capturePage, needsScreenshot, type PageSnapshot } from '../explore/snapshot.js';
+import { stepCode } from '../explore/target.js';
 import { walkSteps } from '../explore/walk.js';
 import { generateTest, type GenerationAttempt } from '../generate/generator.js';
 import { CallLog, LoggedProvider, type CallTotals } from '../llm/call-log.js';
@@ -11,8 +12,11 @@ import { planFileFor, type PlanFile } from '../plan/plan-file.js';
 import { draftPlan, reviseSteps } from '../plan/planner.js';
 import type { Plan } from '../plan/schema.js';
 import { displayPath, plural, silentProgress, type Progress } from '../progress.js';
+import { writeReports, type ReportModel, type Verdict, type WrittenReport } from '../report/index.js';
 import { RunDir, slugify } from '../run-dir.js';
+import { runTest, type RunTimeouts, type TestRun } from '../run/index.js';
 import type { CheckResult } from '../validate/index.js';
+import { reportRun, runFiles, runReportParts, runVerdict } from './outcome.js';
 
 export interface GenerateRequest {
   requirement: string;
@@ -22,11 +26,24 @@ export interface GenerateRequest {
   outDir: string;
   /** File name without extension. Defaults to a slug of the plan's title. */
   name?: string;
+  /** Run the new test once against the app. Default true. */
+  run?: boolean;
+  timeouts?: Partial<RunTimeouts>;
 }
 
 export type Stage = 'explore' | 'plan' | 'walk' | 'generate';
 
+const STAGE_LABEL: Record<Stage | 'run', string> = {
+  explore: 'Explore the page',
+  plan: 'Plan criteria and steps',
+  walk: 'Try the steps on the live app',
+  generate: 'Write and check the test',
+  run: 'Run the test',
+};
+
 export interface GenerateSummary {
+  verdict: Verdict;
+  /** generated: a test was written. It may still fail when run; see verdict and run. */
   status: 'generated' | 'failed';
   failedStage?: Stage;
   reason?: string;
@@ -40,16 +57,20 @@ export interface GenerateSummary {
   stepRevisions: number;
   attempts: { attempt: number; passed: boolean; problems: string[] }[];
   checks?: CheckResult[];
+  /** The new test, run once against the app it was generated from. */
+  run?: TestRun;
   notes: string[];
   model: string;
   calls: CallTotals & { byPurpose: Record<string, CallTotals> };
+  report: WrittenReport;
   startedAt: string;
   durationMs: number;
+  stageMs: Partial<Record<Stage | 'run', number>>;
 }
 
 /**
- * explore → plan → walk the steps on the live app → generate → validate, with every model
- * call logged and every intermediate result written to the run directory.
+ * explore → plan → walk the steps on the live app → generate → validate → run, with every model
+ * call logged, every intermediate result written to the run directory and a report at the end.
  */
 export async function generate(
   request: GenerateRequest,
@@ -65,6 +86,7 @@ export async function generate(
   await run.write('requirement.md', `${request.requirement}\n`);
 
   const summary: GenerateSummary = {
+    verdict: { outcome: 'error', headline: '' },
     status: 'failed',
     requirement: request.requirement,
     url: request.url,
@@ -75,15 +97,26 @@ export async function generate(
     notes: [],
     model: deps.provider.model,
     calls: { ...log.totals(), byPurpose: {} },
+    report: { markdown: run.file('report.md'), html: run.file('report.html') },
     startedAt: new Date().toISOString(),
     durationMs: 0,
+    stageMs: {},
   };
+  let stage: { name: Stage | 'run'; started: number } | undefined;
+  const begin = (name?: Stage | 'run') => {
+    if (stage) summary.stageMs[stage.name] = Math.round(performance.now() - stage.started);
+    stage = name ? { name, started: performance.now() } : undefined;
+  };
+  let code: string | null = null;
   const finish = async (patch: Partial<GenerateSummary>): Promise<GenerateSummary> => {
+    begin();
     Object.assign(summary, patch, {
       calls: { ...log.totals(), byPurpose: totalsByPurpose(log) },
       durationMs: Math.round(performance.now() - started),
     });
+    summary.verdict = generateVerdict(summary);
     if (summary.reason) progress.fail(summary.reason);
+    summary.report = await writeReports(run.path, await generateReport(summary, code));
     await run.write('summary.json', summary);
     return summary;
   };
@@ -92,6 +125,7 @@ export async function generate(
 
   const browser = await ExplorerBrowser.launch();
   try {
+    begin('explore');
     progress.step(`Exploring ${request.url}`);
     let start: PageSnapshot;
     try {
@@ -107,6 +141,7 @@ export async function generate(
       `Captured the accessibility tree of "${start.title}" (${start.aria.split('\n').length} lines)`,
     );
 
+    begin('plan');
     progress.step('Planning acceptance criteria and steps');
     let plan: Plan;
     try {
@@ -120,6 +155,7 @@ export async function generate(
         ...(screenshot ? { screenshot } : {}),
       });
       plan = drafted.plan;
+      summary.plan = plan;
       summary.planAttempts = drafted.attempts.length;
       await run.write('plan.draft.json', plan);
     } catch (error) {
@@ -130,6 +166,7 @@ export async function generate(
     );
     for (const c of plan.criteria) progress.detail(`${c.id} ${c.description}`);
 
+    begin('walk');
     progress.step('Trying the steps on the live application');
     await mkdir(run.file('steps'), { recursive: true });
     let walk;
@@ -179,6 +216,7 @@ export async function generate(
         (walk.revisions > 0 ? ` after ${plural(walk.revisions, 'revision')}` : ''),
     );
 
+    begin('generate');
     progress.step('Writing the test');
     const generation = await generateTest(
       provider,
@@ -227,11 +265,100 @@ export async function generate(
     await writeFile(testFile, generation.code);
     await writeFile(planFile, `${JSON.stringify(saved, null, 2)}\n`);
     await run.write('test.spec.ts', generation.code);
+    code = generation.code;
     progress.ok(`Wrote ${displayPath(testFile)}`);
-    return finish({ status: 'generated', testFile, planFile, notes: saved.notes });
+    Object.assign(summary, { status: 'generated', testFile, planFile, notes: saved.notes });
+
+    if (request.run !== false) {
+      await browser.close();
+      begin('run');
+      progress.step(`Running the test against ${origin}`);
+      summary.run = await runTest({
+        testFile,
+        baseUrl: origin,
+        dir: run.file('run'),
+        plan: { criteria: plan.criteria, steps: plan.steps },
+        ...(request.timeouts ? { timeouts: request.timeouts } : {}),
+      });
+      reportRun(progress, summary.run);
+    }
+    return finish({});
   } finally {
     await browser.close();
   }
+}
+
+function generateVerdict(summary: GenerateSummary): Verdict {
+  if (summary.status === 'failed') {
+    return { outcome: 'error', headline: `No test was generated. ${summary.reason ?? ''}`.trim() };
+  }
+  if (!summary.run) {
+    const checks = summary.checks?.length ?? 0;
+    return {
+      outcome: 'unverified',
+      headline: `Generated a test that passes all ${checks} checks. It has not been run.`,
+    };
+  }
+  const run = runVerdict(summary.run);
+  const lower = run.headline.charAt(0).toLowerCase() + run.headline.slice(1);
+  if (run.outcome === 'passed') return { outcome: 'passed', headline: `Generated a test that ${lower}` };
+  if (run.outcome === 'failed') return { outcome: 'failed', headline: `Generated a test, but it ${lower}` };
+  return { outcome: 'error', headline: `Generated a test, but it could not run. ${run.headline}` };
+}
+
+async function generateReport(summary: GenerateSummary, code: string | null): Promise<ReportModel> {
+  const plan = summary.plan;
+  const fromRun = summary.run ? await runReportParts(summary.run) : null;
+  const walked = summary.failedStage === undefined || summary.failedStage === 'generate';
+  return {
+    command: 'generate',
+    title: plan?.title ?? summary.requirement,
+    verdict: summary.verdict,
+    requirement: summary.requirement,
+    url: summary.url,
+    testFile: summary.testFile ?? null,
+    startedAt: summary.startedAt,
+    durationMs: summary.durationMs,
+    criteria:
+      fromRun?.criteria ??
+      (plan?.criteria ?? []).map((c) => ({
+        id: c.id,
+        description: c.description,
+        expectedValues: c.expectedValues,
+        status: 'unchecked' as const,
+      })),
+    steps:
+      fromRun?.steps ??
+      (plan?.steps ?? []).map((s) => ({
+        id: s.id,
+        intent: s.intent,
+        code: stepCode(s),
+        status: walked ? ('verified' as const) : ('not-run' as const),
+        durationMs: null,
+      })),
+    failure: fromRun?.failure ?? null,
+    moreErrors: fromRun?.moreErrors ?? [],
+    screenshot: fromRun?.screenshot ?? null,
+    snapshot: fromRun?.snapshot ?? null,
+    checks: summary.checks ?? null,
+    generation: {
+      planAttempts: summary.planAttempts,
+      stepRevisions: summary.stepRevisions,
+      attempts: summary.attempts,
+    },
+    usage: { model: summary.model, totals: summary.calls, byPurpose: summary.calls.byPurpose },
+    timings: Object.entries(summary.stageMs).map(([name, ms]) => ({
+      label: STAGE_LABEL[name as Stage | 'run'],
+      ms,
+    })),
+    code,
+    notes: summary.notes,
+    files: [
+      ...(summary.testFile ? [{ label: 'Test', path: summary.testFile }] : []),
+      ...(summary.planFile ? [{ label: 'Plan', path: summary.planFile }] : []),
+      ...(summary.run ? runFiles(summary.run) : []),
+    ],
+  };
 }
 
 function reportAttempt(progress: Progress, attempt: GenerationAttempt): void {

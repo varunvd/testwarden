@@ -20,8 +20,11 @@ export class ExplorerBrowser implements PageSource {
     return this.context.newPage();
   }
 
+  /** Safe to call more than once. */
   async close(): Promise<void> {
-    await this.context?.close().catch(() => undefined);
-    await this.browser.close();
+    const context = this.context;
+    this.context = undefined;
+    await context?.close().catch(() => undefined);
+    if (this.browser.isConnected()) await this.browser.close();
   }
 }
