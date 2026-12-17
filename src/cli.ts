@@ -3,10 +3,12 @@ import { existsSync } from 'node:fs';
 import { styleText } from 'node:util';
 import { Command, InvalidArgumentError } from 'commander';
 import { settingsFromEnv } from './config.js';
-import { createProvider } from './llm/index.js';
+import { CLASS_LABEL } from './classify/index.js';
+import { createProvider, lazyProvider } from './llm/index.js';
 import { LlmError } from './llm/types.js';
 import { criteriaSummary, stepsSummary } from './pipeline/outcome.js';
 import { generate, type GenerateSummary } from './pipeline/generate.js';
+import { heal, type HealSummary } from './pipeline/heal.js';
 import { runTestFile, type RunSummary } from './pipeline/run.js';
 import { consoleProgress, displayPath, plural } from './progress.js';
 import { formatCost, formatMs, type Verdict } from './report/index.js';
@@ -18,6 +20,12 @@ const GENERATE_EXIT_CODES = `
 Exit codes:
   0  the test passes, or with --no-run, a test was written
   1  the test fails or could not run, or no test was generated
+  2  no credentials for the model provider`;
+
+const HEAL_EXIT_CODES = `
+Exit codes:
+  0  the test passes, as it was or after a repair
+  1  an app bug, or a failure testwarden will not or could not repair
   2  no credentials for the model provider`;
 
 const RUN_EXIT_CODES = `
@@ -72,6 +80,25 @@ program
     process.exitCode = exitCode(summary.verdict);
   });
 
+program
+  .command('heal')
+  .description(
+    'Run a test; when it fails, classify the failure and repair test bugs without weakening any assertion',
+  )
+  .argument('<test-file>', 'a test from testwarden generate, with its .plan.json next to it')
+  .option('--url <url>', 'where the application runs (default: the URL in the plan file)', parseUrl)
+  .option('--no-write', 'leave the test as it is; the repaired version is kept in the run folder')
+  .addHelpText('after', HEAL_EXIT_CODES)
+  .action(async (testFile: string, options: { url?: string; write: boolean }) => {
+    const settings = settingsFromEnv();
+    const summary = await heal(
+      { testFile, write: options.write, ...(options.url ? { url: options.url } : {}) },
+      { settings, provider: lazyProvider(settings), progress: consoleProgress() },
+    );
+    printHealSummary(summary);
+    process.exitCode = exitCode(summary.verdict);
+  });
+
 try {
   await program.parseAsync();
 } catch (error) {
@@ -90,7 +117,7 @@ function parseUrl(value: string): string {
 }
 
 function exitCode(verdict: Verdict): number {
-  return verdict.outcome === 'passed' || verdict.outcome === 'unverified' ? 0 : 1;
+  return ['passed', 'healed', 'unverified'].includes(verdict.outcome) ? 0 : 1;
 }
 
 function printGenerateSummary(summary: GenerateSummary): void {
@@ -129,8 +156,49 @@ function printRunSummary(summary: RunSummary): void {
   printVerdict(summary.verdict, rows);
 }
 
+function printHealSummary(summary: HealSummary): void {
+  const rows: [string, string][] = [];
+  if (summary.diagnosis) {
+    rows.push(['Diagnosis', `${CLASS_LABEL[summary.diagnosis.class]} (${summary.diagnosis.rule})`]);
+  }
+  summary.repairs.forEach((r, i) => rows.push([i === 0 ? 'Repairs' : '', `${r.id}: ${r.after}`]));
+  if (summary.guard) {
+    const changed = summary.guard.assertions.filter((a) => a.change !== 'unchanged').length;
+    rows.push([
+      'Guard',
+      summary.guard.ok
+        ? `every assertion intact (${summary.guard.assertions.length} compared, ${changed} found another way)`
+        : `refused: ${summary.guard.violations[0]?.message ?? ''}`,
+    ]);
+  }
+  if (summary.checks) rows.push(['Checks', checksSummary(summary.checks)]);
+  if (summary.repairs.length > 0) {
+    rows.push([
+      'Written',
+      summary.written ? displayPath(summary.written) : 'no: the original test is unchanged',
+    ]);
+  }
+  const { calls, usage, costUsd } = summary.calls;
+  if (calls > 0) {
+    rows.push([
+      'Model',
+      `${summary.model}: ${plural(calls, 'call')}, ${usage.inputTokens.toLocaleString('en-US')} in / ${usage.outputTokens.toLocaleString('en-US')} out tokens`,
+    ]);
+    rows.push(['Cost', costUsd === null ? 'unknown (no price for this model)' : formatCost(costUsd)]);
+  }
+  rows.push(['Time', formatMs(summary.durationMs)]);
+  rows.push(['Report', displayPath(summary.report.html)]);
+  printVerdict(summary.verdict, rows);
+}
+
 function printVerdict(verdict: Verdict, rows: [string, string][]): void {
-  const color = { passed: 'green', failed: 'red', error: 'yellow', unverified: 'cyan' } as const;
+  const color = {
+    passed: 'green',
+    healed: 'green',
+    failed: 'red',
+    error: 'yellow',
+    unverified: 'cyan',
+  } as const;
   console.log('');
   console.log(styleText(color[verdict.outcome], verdict.headline));
   for (const [label, value] of rows) console.log(`  ${styleText('dim', label.padEnd(9))} ${value}`);

@@ -1,11 +1,13 @@
 import path from 'node:path';
+import { CLASS_LABEL } from '../classify/classify.js';
+import type { GuardedAssertion } from '../heal/guard.js';
 import type { CallTotals } from '../llm/call-log.js';
 import {
   formatCost,
   formatCount,
   formatMs,
-  OUTCOME_LABEL,
   STATUS_LABEL,
+  verdictLabel,
   type ReportCriterion,
   type ReportModel,
   type ReportStep,
@@ -14,9 +16,19 @@ import {
 
 const VERDICT_ICON: Record<Verdict['outcome'], string> = {
   passed: '✅',
+  healed: '🩹',
   failed: '❌',
   error: '⚠️',
   unverified: '➖',
+};
+
+const CHANGE_LABEL: Record<GuardedAssertion['change'], string> = {
+  unchanged: '✅ Unchanged',
+  relocated: '✅ Same check, element found another way',
+  strengthened: '✅ Stronger matcher',
+  added: '✅ Added',
+  violated: '❌ Weakened: refused',
+  removed: '❌ Removed: refused',
 };
 
 const STATUS_ICON: Record<ReportStep['status'] | ReportCriterion['status'], string> = {
@@ -35,7 +47,7 @@ export function renderMarkdown(report: ReportModel, reportDir: string): string {
 
   add(`# ${text(report.title)}`, '');
   add(
-    `${VERDICT_ICON[report.verdict.outcome]} **${OUTCOME_LABEL[report.verdict.outcome]}:** ${text(report.verdict.headline)}`,
+    `${VERDICT_ICON[report.verdict.outcome]} **${verdictLabel(report.verdict)}:** ${text(report.verdict.headline)}`,
     '',
   );
   const facts: [string, string][] = [['URL', report.url]];
@@ -54,6 +66,73 @@ export function renderMarkdown(report: ReportModel, reportDir: string): string {
   add(...facts.map(([label, value]) => `- **${label}:** ${value}`), '');
 
   if (report.requirement) add('## Requirement', '', quoteBlock(report.requirement), '');
+
+  const diagnosis = report.diagnosis;
+  if (diagnosis) {
+    const repair =
+      diagnosis.class === 'APP_BUG'
+        ? 'testwarden reports app bugs and never repairs them.'
+        : diagnosis.repair
+          ? 'testwarden can repair this by finding the element another way.'
+          : 'testwarden does not repair this.';
+    add(`## Diagnosis: ${CLASS_LABEL[diagnosis.class]}`, '', text(diagnosis.summary), '');
+    add(...diagnosis.evidence.map((e) => `- ${text(e)}`), '');
+    add(
+      `Decided by the rule ${code(diagnosis.rule)} from the run and the live page, not by the model. ${repair}`,
+      '',
+    );
+  }
+
+  const heal = report.heal;
+  if (heal) {
+    if (heal.repairs.length > 0) {
+      add('## Repairs', '');
+      add(
+        table(
+          ['Where', 'Before', 'After', 'Evidence on the page'],
+          heal.repairs.map((r) => [r.id, code(r.before), code(r.after), code(r.evidence)]),
+        ),
+        '',
+      );
+      if (heal.written) {
+        add(
+          `The repaired test was written to [${code(path.basename(heal.written))}](${encodeURI(rel(heal.written))}), with its plan.`,
+          '',
+        );
+      } else if (heal.candidate) {
+        add(
+          `The original test was left as it was. The repaired version is [${code(rel(heal.candidate))}](${encodeURI(rel(heal.candidate))}).`,
+          '',
+        );
+      }
+    }
+    if (heal.guard) {
+      const guard = heal.guard;
+      add('## Assertion guard', '');
+      add(
+        guard.ok
+          ? `✅ Every assertion checks what it checked before (${guard.assertions.length} compared).`
+          : '❌ The repair was refused: it would weaken what the test checks.',
+        '',
+      );
+      if (guard.violations.length > 0) add(...guard.violations.map((v) => `- ${text(v)}`), '');
+      add(
+        table(
+          ['Criterion', 'Assertion after the repair', 'Change'],
+          guard.assertions.map((a) => [
+            a.criterion ?? '–',
+            code(a.after ?? a.before ?? ''),
+            CHANGE_LABEL[a.change],
+          ]),
+        ),
+        '',
+      );
+    }
+    if (heal.diff) add('## Changes to the test', '', fence('diff', heal.diff), '');
+    if (heal.rounds.length > 1) {
+      add('## Rounds', '', ...heal.rounds.map((r) => `${r.round}. ${text(r.result)}`), '');
+    }
+  }
 
   const failure = report.failure;
   if (failure) {

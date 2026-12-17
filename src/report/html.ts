@@ -1,10 +1,12 @@
 import path from 'node:path';
+import { CLASS_LABEL, type FailureClass } from '../classify/classify.js';
+import type { GuardedAssertion } from '../heal/guard.js';
 import type { CallTotals } from '../llm/call-log.js';
 import {
   formatCost,
   formatCount,
   formatMs,
-  OUTCOME_LABEL,
+  verdictLabel,
   STATUS_LABEL,
   type ReportModel,
   type ReportStep,
@@ -62,10 +64,12 @@ export function renderHtml(report: ReportModel, options: HtmlOptions): string {
 <header class="verdict ${outcome}">
   <p class="eyebrow">testwarden · ${report.command} report</p>
   <h1>${report.title}</h1>
-  <p class="headline"><span class="badge">${OUTCOME_LABEL[outcome]}</span>${report.verdict.headline}</p>
+  <p class="headline"><span class="badge">${verdictLabel(report.verdict)}</span>${report.verdict.headline}</p>
 </header>
 ${facts(report, rel)}
 ${report.requirement ? html`<section><h2>Requirement</h2><blockquote>${report.requirement}</blockquote></section>` : ''}
+${diagnosisSection(report)}
+${healSections(report, rel)}
 ${failureSection(report, options.screenshot)}
 ${criteriaSection(report)}
 ${stepsSection(report)}
@@ -124,6 +128,89 @@ ${report.snapshot ? html`<details><summary>Accessibility tree of ${of}</summary>
 <details><summary>The full error</summary><pre class="block">${failure.message}</pre></details>
 ${report.moreErrors.map((error, i) => html`<details><summary>Error ${i + 2}</summary><pre class="block">${error}</pre></details>`)}
 </section>`;
+}
+
+const CLASS_TONE: Record<FailureClass, string> = {
+  APP_BUG: 'failed',
+  TEST_BUG: 'failed',
+  ENV_ERROR: 'error',
+  UNKNOWN: 'error',
+};
+
+function diagnosisSection(report: ReportModel): Html | '' {
+  const d = report.diagnosis;
+  if (!d) return '';
+  const repair =
+    d.class === 'APP_BUG'
+      ? 'testwarden reports app bugs and never repairs them.'
+      : d.repair
+        ? 'testwarden can repair this by finding the element another way.'
+        : 'testwarden does not repair this.';
+  return html`<section class="diagnosis ${CLASS_TONE[d.class]}">
+<h2>Diagnosis: ${CLASS_LABEL[d.class]}</h2>
+<p>${d.summary}</p>
+<ul>${d.evidence.map((e) => html`<li>${e}</li>`)}</ul>
+<p class="muted">Decided by the rule <code>${d.rule}</code> from the run and the live page, not by the model. ${repair}</p>
+</section>`;
+}
+
+const CHANGE_LABEL: Record<GuardedAssertion['change'], string> = {
+  unchanged: 'Unchanged',
+  relocated: 'Same check, element found another way',
+  strengthened: 'Stronger matcher',
+  added: 'Added',
+  violated: 'Weakened: refused',
+  removed: 'Removed: refused',
+};
+
+function healSections(report: ReportModel, rel: (file: string) => string): Html | '' {
+  const heal = report.heal;
+  if (!heal) return '';
+  const guard = heal.guard;
+  const where = heal.written
+    ? html`<p>The repaired test was written to <a href="${encodeURI(rel(heal.written))}"><code>${path.basename(heal.written)}</code></a>, with its plan.</p>`
+    : heal.candidate
+      ? html`<p>The original test was left as it was. The repaired version is <a href="${encodeURI(rel(heal.candidate))}"><code>${rel(heal.candidate)}</code></a>.</p>`
+      : '';
+  return html`${
+    heal.repairs.length > 0
+      ? html`<section><h2>Repairs</h2>
+<table><thead><tr><th>Where</th><th>Before</th><th>After</th><th>Evidence on the page</th></tr></thead><tbody>${heal.repairs.map(
+          (r) =>
+            html`<tr><td class="id">${r.id}</td><td><code>${r.before}</code></td><td><code>${r.after}</code></td><td><code>${r.evidence}</code></td></tr>`,
+        )}</tbody></table>
+${where}
+</section>`
+      : ''
+  }${
+    guard
+      ? html`<section><h2>Assertion guard</h2>
+<p><span class="status ${guard.ok ? 'passed' : 'failed'}">${guard.ok ? '✓' : '✗'}</span> ${
+          guard.ok
+            ? `Every assertion checks what it checked before (${guard.assertions.length} compared).`
+            : 'The repair was refused: it would weaken what the test checks.'
+        }</p>
+${guard.violations.length > 0 ? html`<ul>${guard.violations.map((v) => html`<li>${v}</li>`)}</ul>` : ''}
+<table><thead><tr><th>Criterion</th><th>Assertion after the repair</th><th>Change</th></tr></thead><tbody>${guard.assertions.map(
+          (a) =>
+            html`<tr><td class="id">${a.criterion ?? '–'}</td><td><code>${a.after ?? a.before ?? ''}</code></td><td><span class="change ${a.change}">${CHANGE_LABEL[a.change]}</span></td></tr>`,
+        )}</tbody></table>
+</section>`
+      : ''
+  }${
+    heal.diff
+      ? html`<section><h2>Changes to the test</h2><pre class="diff">${heal.diff
+          .split('\n')
+          .map(
+            (line) =>
+              html`<span class="${line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''}">${line}</span>`,
+          )}</pre></section>`
+      : ''
+  }${
+    heal.rounds.length > 1
+      ? html`<section><h2>Rounds</h2><ol>${heal.rounds.map((r) => html`<li>${r.result}</li>`)}</ol></section>`
+      : ''
+  }`;
 }
 
 function criteriaSection(report: ReportModel): Html | '' {
@@ -243,6 +330,7 @@ section { margin-top: 36px; }
 .failed { --tone: var(--fail); --tone-bg: var(--fail-bg); }
 .error { --tone: var(--warn); --tone-bg: var(--warn-bg); }
 .unverified { --tone: var(--info); --tone-bg: var(--info-bg); }
+.healed { --tone: var(--pass); --tone-bg: var(--pass-bg); }
 .verdict { padding: 20px 24px; border: 1px solid var(--border); border-left: 6px solid var(--tone); border-radius: 10px; background: var(--panel); }
 .headline { margin: 0; font-size: 16px; }
 .badge { display: inline-block; margin-right: 10px; padding: 1px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--tone); background: var(--tone-bg); border: 1px solid var(--tone); }
@@ -264,6 +352,16 @@ td code, dd code, li code, p code { padding: 1px 5px; border-radius: 4px; backgr
 .status.not-run, .status.unchecked { color: var(--muted); }
 section.failure { padding: 18px 22px; border: 1px solid var(--tone); border-radius: 10px; background: var(--tone-bg); }
 section.failure dd code, section.failure p code { background: var(--bg); }
+section.diagnosis { padding: 16px 22px; border: 1px solid var(--border); border-left: 6px solid var(--tone); border-radius: 10px; background: var(--panel); }
+section.diagnosis ul { margin: 8px 0; padding-left: 20px; }
+section.diagnosis p:last-child { margin-bottom: 0; }
+pre.diff { margin: 0; padding: 12px 0; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+pre.diff span { display: block; padding: 0 16px; white-space: pre; }
+pre.diff .add { background: var(--pass-bg); }
+pre.diff .del { background: var(--fail-bg); }
+pre.diff .hunk { color: var(--muted); }
+.change { font-size: 13px; font-weight: 600; color: var(--pass); }
+.change.violated, .change.removed { color: var(--fail); }
 pre.block { margin: 12px 0 0; padding: 12px 16px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
 pre.code { margin: 0; padding: 12px 0; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
 pre.code .line { display: block; min-height: 1.5em; padding-right: 16px; }

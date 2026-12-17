@@ -111,7 +111,7 @@ export async function generate(
   const finish = async (patch: Partial<GenerateSummary>): Promise<GenerateSummary> => {
     begin();
     Object.assign(summary, patch, {
-      calls: { ...log.totals(), byPurpose: totalsByPurpose(log) },
+      calls: { ...log.totals(), byPurpose: log.totalsByPurpose() },
       durationMs: Math.round(performance.now() - started),
     });
     summary.verdict = generateVerdict(summary);
@@ -337,6 +337,7 @@ async function generateReport(summary: GenerateSummary, code: string | null): Pr
         durationMs: null,
       })),
     failure: fromRun?.failure ?? null,
+    diagnosis: null,
     moreErrors: fromRun?.moreErrors ?? [],
     screenshot: fromRun?.screenshot ?? null,
     snapshot: fromRun?.snapshot ?? null,
@@ -346,6 +347,7 @@ async function generateReport(summary: GenerateSummary, code: string | null): Pr
       stepRevisions: summary.stepRevisions,
       attempts: summary.attempts,
     },
+    heal: null,
     usage: { model: summary.model, totals: summary.calls, byPurpose: summary.calls.byPurpose },
     timings: Object.entries(summary.stageMs).map(([name, ms]) => ({
       label: STAGE_LABEL[name as Stage | 'run'],
@@ -372,11 +374,6 @@ function reportAttempt(progress: Progress, attempt: GenerationAttempt): void {
   ];
   progress.warn(`Attempt ${attempt.attempt} failed: ${failedChecks.join(', ')}`);
   for (const problem of attempt.problems.slice(0, 5)) progress.detail(problem.split('\n')[0] ?? problem);
-}
-
-function totalsByPurpose(log: CallLog): Record<string, CallTotals> {
-  const purposes = [...new Set(log.records.map((r) => r.purpose))];
-  return Object.fromEntries(purposes.map((p) => [p, log.totals((r) => r.purpose === p)]));
 }
 
 async function imagePart(file: string): Promise<ImagePart> {

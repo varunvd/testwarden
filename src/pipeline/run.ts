@@ -1,5 +1,6 @@
 import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { diagnose, type Diagnosis } from '../classify/index.js';
 import type { Settings } from '../config.js';
 import { planFileFor, readPlanFile, type PlanFile } from '../plan/plan-file.js';
 import { displayPath, plural, silentProgress, type Progress } from '../progress.js';
@@ -7,7 +8,7 @@ import { writeReports, type ReportModel, type Verdict, type WrittenReport } from
 import { RunDir } from '../run-dir.js';
 import { runTest, type RunTimeouts, type TestRun } from '../run/index.js';
 import { validateTest, type CheckResult } from '../validate/index.js';
-import { reportRun, runFiles, runReportParts, runVerdict } from './outcome.js';
+import { reportDiagnosis, reportRun, runFiles, runReportParts, runVerdict } from './outcome.js';
 
 export interface RunRequest {
   testFile: string;
@@ -27,6 +28,8 @@ export interface RunSummary {
   /** The validator's checks on the test as it is now; null without a plan to check against. */
   checks: CheckResult[] | null;
   run: TestRun;
+  /** What kind of failure it is. Null when the test passed, or there is no plan to judge by. */
+  diagnosis: Diagnosis | null;
   runDir: string;
   report: WrittenReport;
   startedAt: string;
@@ -85,8 +88,15 @@ export async function runTestFile(
   });
   reportRun(progress, run);
 
+  let diagnosis: Diagnosis | null = null;
+  if (run.status !== 'passed' && plan) {
+    progress.step('Classifying the failure');
+    ({ diagnosis } = await diagnose({ run, code, plan }));
+    reportDiagnosis(progress, diagnosis);
+  }
+
   const summary: RunSummary = {
-    verdict: runVerdict(run),
+    verdict: runVerdict(run, diagnosis),
     testFile,
     planFile: plan ? planFile : null,
     requirement: plan?.requirement ?? null,
@@ -94,6 +104,7 @@ export async function runTestFile(
     url: baseUrl,
     checks,
     run,
+    diagnosis,
     runDir: dir.path,
     report: { markdown: dir.file('report.md'), html: dir.file('report.html') },
     startedAt,
@@ -117,8 +128,10 @@ async function runReport(summary: RunSummary, code: string): Promise<ReportModel
     startedAt: summary.startedAt,
     durationMs: summary.durationMs,
     ...(await runReportParts(run)),
+    diagnosis: summary.diagnosis,
     checks: summary.checks,
     generation: null,
+    heal: null,
     usage: null,
     timings: [
       { label: 'The test itself', ms: run.testMs },

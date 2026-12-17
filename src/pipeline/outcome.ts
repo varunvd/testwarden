@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { CLASS_LABEL, type Diagnosis } from '../classify/index.js';
 import { displayPath, type Progress } from '../progress.js';
 import { formatMs, type ReportFile, type ReportModel, type Verdict } from '../report/index.js';
 import { failurePlace, type TestRun } from '../run/index.js';
@@ -6,7 +7,8 @@ import { failurePlace, type TestRun } from '../run/index.js';
 // What a test run means for the person reading the output: the verdict, the progress lines and
 // the parts of a report that come from the run. Shared by `generate` and `run`.
 
-export function runVerdict(run: TestRun): Verdict {
+/** The verdict on one run, naming the kind of failure once it has been classified. */
+export function runVerdict(run: TestRun, diagnosis: Diagnosis | null = null): Verdict {
   const failure = run.failure;
   if (run.status === 'passed') {
     const met = run.criteria.filter((c) => c.status === 'passed').length;
@@ -14,10 +16,17 @@ export function runVerdict(run: TestRun): Verdict {
       run.criteria.length > 0 ? `: ${met} of ${run.criteria.length} acceptance criteria met` : '';
     return { outcome: 'passed', headline: `Passes on ${run.baseUrl}${criteria}.` };
   }
+  const place = failure ? failurePlace(failure) : '';
+  if (diagnosis) {
+    return {
+      outcome: run.status === 'error' || diagnosis.class === 'ENV_ERROR' ? 'error' : 'failed',
+      class: diagnosis.class,
+      headline: `${CLASS_LABEL[diagnosis.class]} at ${place || 'the start'} on ${run.baseUrl}: ${diagnosis.summary}`,
+    };
+  }
   if (run.status === 'error' || !failure) {
     return { outcome: 'error', headline: failure?.summary ?? 'The test could not run.' };
   }
-  const place = failurePlace(failure);
   return {
     outcome: 'failed',
     headline: `Fails on ${run.baseUrl}${place ? ` at ${place}` : ''}: ${failure.summary}`,
@@ -41,6 +50,13 @@ export function reportRun(progress: Progress, run: TestRun): void {
   if (run.status === 'passed') progress.ok(`Passed in ${formatMs(run.testMs)}`);
   else if (run.status === 'error' || !run.failure) progress.fail('Could not run the test');
   else progress.fail(`Failed at ${failurePlace(run.failure) || 'the start'}`);
+}
+
+/** Prints the kind of failure and the facts behind it. */
+export function reportDiagnosis(progress: Progress, diagnosis: Diagnosis): void {
+  const say = diagnosis.class === 'TEST_BUG' && diagnosis.repair ? progress.warn : progress.fail;
+  say(`${CLASS_LABEL[diagnosis.class]}: ${diagnosis.summary}`);
+  for (const fact of diagnosis.evidence) progress.detail(fact);
 }
 
 /** The parts of a report that come from a run. */

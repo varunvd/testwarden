@@ -8,6 +8,8 @@ export interface Settings {
   maxGenerateAttempts: number;
   /** How many times the planner may rewrite steps that failed on the live app. */
   maxStepRevisions: number;
+  /** heal: how many repairs, each followed by a new run, before it gives up. */
+  maxHealRounds: number;
   runsDir: string;
 }
 
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = {
   effort: 'medium',
   maxGenerateAttempts: 3,
   maxStepRevisions: 4,
+  maxHealRounds: 3,
   runsDir: 'runs',
 };
 
@@ -37,6 +40,7 @@ export function settingsFromEnv(env: NodeJS.ProcessEnv = process.env): Settings 
     effort,
     maxGenerateAttempts: positiveInt(env.TESTWARDEN_MAX_ATTEMPTS, DEFAULT_SETTINGS.maxGenerateAttempts),
     maxStepRevisions: positiveInt(env.TESTWARDEN_MAX_STEP_REVISIONS, DEFAULT_SETTINGS.maxStepRevisions),
+    maxHealRounds: positiveInt(env.TESTWARDEN_MAX_HEAL_ROUNDS, DEFAULT_SETTINGS.maxHealRounds),
     runsDir: env.TESTWARDEN_RUNS_DIR ?? DEFAULT_SETTINGS.runsDir,
   };
 }

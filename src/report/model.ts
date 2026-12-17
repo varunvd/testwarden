@@ -1,3 +1,5 @@
+import { CLASS_LABEL, type Diagnosis, type FailureClass } from '../classify/classify.js';
+import type { GuardedAssertion } from '../heal/guard.js';
 import type { CallTotals } from '../llm/call-log.js';
 import type { Failure, FailureSnapshot, Outcome } from '../run/index.js';
 import type { CheckResult } from '../validate/index.js';
@@ -5,10 +7,12 @@ import type { CheckResult } from '../validate/index.js';
 /** The answer a command gives, in one word and one sentence. */
 export interface Verdict {
   /**
-   * passed: the test exists and passes. failed: it runs and fails. error: there is no test, or
-   * it could not run. unverified: a test was generated but not run.
+   * passed: the test exists and passes. healed: it passes after a repair. failed: it runs and
+   * fails. error: there is no test, or it could not run. unverified: generated but not run.
    */
-  outcome: 'passed' | 'failed' | 'error' | 'unverified';
+  outcome: 'passed' | 'healed' | 'failed' | 'error' | 'unverified';
+  /** What kind of failure it is, once classified. */
+  class?: FailureClass;
   headline: string;
 }
 
@@ -29,6 +33,19 @@ export interface ReportStep {
   durationMs: number | null;
 }
 
+/** What `heal` did: the repairs, what the guard found, and whether the test was rewritten. */
+export interface ReportHeal {
+  rounds: { round: number; result: string }[];
+  repairs: { id: string; intent: string; before: string; after: string; evidence: string }[];
+  /** The assertion guard's comparison of the original test with the repaired one. */
+  guard: { ok: boolean; assertions: GuardedAssertion[]; violations: string[] } | null;
+  /** The repaired test's file, when it was written over the original. */
+  written: string | null;
+  /** Where the repaired test is when it was not written over the original. */
+  candidate: string | null;
+  diff: string | null;
+}
+
 export interface ReportFile {
   label: string;
   /** Absolute; reports show it relative to themselves. */
@@ -39,7 +56,7 @@ export interface ReportFile {
 
 /** Everything a report shows, for any command. Each renderer decides how to lay it out. */
 export interface ReportModel {
-  command: 'generate' | 'run';
+  command: 'generate' | 'run' | 'heal';
   title: string;
   verdict: Verdict;
   requirement: string | null;
@@ -50,6 +67,7 @@ export interface ReportModel {
   criteria: ReportCriterion[];
   steps: ReportStep[];
   failure: (Failure & { place: string }) | null;
+  diagnosis: Diagnosis | null;
   /** Errors after the first, e.g. from soft assertions. */
   moreErrors: string[];
   /** The page when the test ended. */
@@ -61,6 +79,7 @@ export interface ReportModel {
     stepRevisions: number;
     attempts: { attempt: number; passed: boolean; problems: string[] }[];
   } | null;
+  heal: ReportHeal | null;
   usage: { model: string; totals: CallTotals; byPurpose: Record<string, CallTotals> } | null;
   timings: { label: string; ms: number }[];
   code: string | null;
@@ -70,10 +89,16 @@ export interface ReportModel {
 
 export const OUTCOME_LABEL: Record<Verdict['outcome'], string> = {
   passed: 'Passed',
+  healed: 'Healed',
   failed: 'Failed',
   error: 'Error',
   unverified: 'Not run',
 };
+
+/** The verdict's badge: the kind of failure once it is known, the outcome otherwise. */
+export function verdictLabel(verdict: Verdict): string {
+  return verdict.class ? CLASS_LABEL[verdict.class] : OUTCOME_LABEL[verdict.outcome];
+}
 
 export const STATUS_LABEL: Record<ReportStep['status'] | ReportCriterion['status'], string> = {
   passed: 'Passed',

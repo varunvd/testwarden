@@ -88,6 +88,12 @@ export class CallLog {
     }
     return { calls: records.length, usage, costUsd: cost, latencyMs };
   }
+
+  /** The totals for each purpose, such as plan or repair-step, in the order they were first used. */
+  totalsByPurpose(): Record<string, CallTotals> {
+    const purposes = [...new Set(this.records.map((r) => r.purpose))];
+    return Object.fromEntries(purposes.map((p) => [p, this.totals((r) => r.purpose === p)]));
+  }
 }
 
 /** Wraps any provider so that no call can bypass the log. */
